@@ -98,6 +98,8 @@ def test_get_torrent_id_supports_numeric_and_safe_url_data(response_data, expect
 class _UploadResponse:
     def __init__(self, response_data):
         self._response_data = response_data
+        self.status_code = 200
+        self.headers: dict[str, str] = {}
 
     def raise_for_status(self):
         return None
@@ -139,9 +141,10 @@ def _upload_meta(tmp_path):
     )
 
 
-def _prepare_upload(tracker, download_mock):
+def _prepare_upload(tracker, download_mock, tmp_path):
     tracker.get_data = AsyncMock(return_value={})
     tracker.get_additional_files = AsyncMock(return_value={})
+    tracker.common.get_base_torrent_path = AsyncMock(return_value=tmp_path / "tmp" / "unit3d-response" / "BASE.torrent")
     tracker.common.get_torrent_filename = AsyncMock(return_value="BASE")
     tracker.common.download_tracker_torrent = download_mock
 
@@ -149,7 +152,7 @@ def _prepare_upload(tracker, download_mock):
 def test_upload_resolves_numeric_id_before_downloading(monkeypatch, tmp_path):
     tracker = _tracker()
     download_mock = AsyncMock(return_value=None)
-    _prepare_upload(tracker, download_mock)
+    _prepare_upload(tracker, download_mock, tmp_path)
     post_calls = []
     monkeypatch.setattr(unit3d_module.httpx, "AsyncClient", _client_for({"success": True, "data": 374352}, post_calls))
 
@@ -163,7 +166,7 @@ def test_upload_resolves_numeric_id_before_downloading(monkeypatch, tmp_path):
 def test_upload_does_not_fetch_off_origin_response_url(monkeypatch, tmp_path):
     tracker = _tracker()
     download_mock = AsyncMock(return_value=None)
-    _prepare_upload(tracker, download_mock)
+    _prepare_upload(tracker, download_mock, tmp_path)
     post_calls = []
     monkeypatch.setattr(
         unit3d_module.httpx,
@@ -181,7 +184,7 @@ def test_upload_does_not_fetch_off_origin_response_url(monkeypatch, tmp_path):
 def test_download_failure_does_not_repeat_successful_upload_post(monkeypatch, tmp_path):
     tracker = _tracker()
     download_mock = AsyncMock(side_effect=RuntimeError("synthetic download failure"))
-    _prepare_upload(tracker, download_mock)
+    _prepare_upload(tracker, download_mock, tmp_path)
     post_calls = []
     monkeypatch.setattr(
         unit3d_module.httpx,

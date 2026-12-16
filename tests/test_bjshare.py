@@ -269,7 +269,9 @@ def audio_search(category, upload_audio, header_html, *, season=1, tv_pack=True,
     response.text = f'<a href="logout.php?auth=abcdef"></a><div class="main_column"><table class="torrent_table details">{header_html}{torrent_rows}</table></div>'
     tracker.session = FakeSession(response)
     tracker.cookie_validator = FakeCookieValidator()
+    tracker.config = {"TRACKERS": {"BJSHARE": {"internal": True, "internal_groups": ["Mine"]}}}
     meta = SimpleNamespace(
+        tag="-Example",
         category=category,
         title="Fictional Adventure",
         imdb_tt="tt999999999",
@@ -451,7 +453,8 @@ def test_search_existing_queries_only_media_identifiers():
     tracker.cookie_validator = FakeCookieValidator()
     tracker.base_url = "https://bj-share.info"
     tracker.tracker = "BJSHARE"
-    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543")
+    tracker.config = {"TRACKERS": {"BJSHARE": {}}}
+    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543", tag="")
 
     asyncio.run(tracker.search_existing(meta))
 
@@ -464,7 +467,8 @@ def test_search_existing_falls_back_to_tmdb_when_imdb_finds_no_group():
     tracker.cookie_validator = FakeCookieValidator()
     tracker.base_url = "https://bj-share.info"
     tracker.tracker = "BJSHARE"
-    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543")
+    tracker.config = {"TRACKERS": {"BJSHARE": {}}}
+    meta = SimpleNamespace(category="TV", title="Example", imdb_tt="tt1234567", tmdb_id="76543", tag="")
 
     asyncio.run(tracker.search_existing(meta))
 
@@ -585,6 +589,52 @@ def test_get_audio_european_portuguese_is_outro(audio_tags, is_disc, expected):
     )
 
     assert asyncio.run(tracker.get_audio(meta)) == expected  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    "imdb_countries, tmdb_countries, audio_tags, is_disc, expected",
+    [
+        # IMDb and TMDb agree: the audio tag is ignored.
+        ("Brazil", ["BR"], ["pt-PT"], "", "Português"),
+        ("Portugal", ["PT"], ["pt-BR"], "", "Português (pt)"),
+        # They disagree: an audio tag with only one variant breaks the tie.
+        ("Brazil", ["PT"], ["pt-BR"], "", "Português"),
+        ("Brazil", ["PT"], ["pt-PT"], "", "Português (pt)"),
+        # They disagree and the audio has no single variant: IMDb wins.
+        ("Brazil", ["PT"], ["pt"], "", "Português"),
+        ("Portugal", ["BR"], ["pt-BR", "pt-PT"], "", "Português (pt)"),
+        ("Portugal", ["BR"], ["pt-BR"], "BDMV", "Português (pt)"),
+        # Only one source names a country: it decides alone.
+        ("", ["PT"], ["pt-BR"], "", "Português (pt)"),
+        ("Brazil", [], ["pt-PT"], "", "Português"),
+        ("United States", ["PT"], ["pt-BR"], "", "Português (pt)"),
+        # Neither source names Brazil or Portugal: the audio tag decides.
+        ("", [], ["pt-PT"], "", "Português (pt)"),
+        ("", [], ["pt"], "", "Português"),
+        # A co-production listing both countries is a doubt the audio tag settles.
+        ("Brazil, Portugal", [], ["pt-PT"], "", "Português (pt)"),
+        ("Brazil, Portugal", ["PT"], ["pt-BR"], "", "Português"),
+        ("Brazil, Portugal", [], ["pt"], "", "Português"),
+    ],
+)
+def test_get_languages_portuguese_origin(imdb_countries, tmdb_countries, audio_tags, is_disc, expected):
+    tracker = object.__new__(BJShare)
+    tracker.main_tmdb_data = {"original_language": "pt", "origin_country": tmdb_countries}
+    tracks = [{"@type": "General"}, *({"@type": "Audio", "Language": tag} for tag in audio_tags)]
+    meta = Meta(
+        imdb_info={"country_list": imdb_countries},
+        is_disc=is_disc,
+        mediainfo={"media": {"track": tracks}},
+    )
+
+    assert tracker.get_languages(meta) == expected  # noqa: S101
+
+
+def test_get_languages_without_imdb_info_uses_tmdb():
+    tracker = object.__new__(BJShare)
+    tracker.main_tmdb_data = {"original_language": "pt", "origin_country": ["PT"]}
+
+    assert tracker.get_languages(Meta()) == "Português (pt)"  # noqa: S101
 
 
 FRAGMENT_HTML = (
@@ -709,3 +759,238 @@ def test_get_torrent_metadata_stops_when_redirected_to_login():
 
     assert result == (0, 0, 0, 0, "", None, None, [], None)  # noqa: S101
     assert len(tracker.session.calls) == 1  # noqa: S101
+
+
+def test_search_existing_reads_release_details_from_movie_page():
+    rows = (
+        '<tr class="group_torrent audio_header"><td class="audio_header edition_info"><strong>Torrents Dual Áudios</strong></td></tr>'
+        '<tr class="resolution_header"><td>Full HD (1080p)</td></tr>'
+        '<tr id="torrent100" class="torrent_row group_torrent" data-torrentname="Filme.Ficticio.2019.AMZN.WEB-DL.DDP5.1.H.264-Example.mkv">'
+        '<td>[ | | ] ➟ [MKV / H.264 / WEB-DL / AMAZON / EXAMPLE / FREE] INTERNAL</td><td class="number_column nobr">5.83 GiB</td></tr>'
+        '<tr class="resolution_header"><td>Ultra High Definition (4K / 2160p)</td></tr>'
+        '<tr id="torrent101" class="torrent_row group_torrent" data-torrentname="Fictional.Film.2019.2160p.BluRay.REMUX.DV.HEVC-Example.mkv">'
+        '<td>[ | | ] ➟ [MKV / H.265 / Blu-ray / Remux / Dolby Vision / HDR10 / FREE]</td><td class="number_column nobr">60 GiB</td></tr>'
+    )
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "", torrent_rows=rows)
+
+    dupes = asyncio.run(tracker.search_existing(meta))
+
+    assert [(dupe["res"], dupe["type"], dupe.get("internal", False), dupe["bjs_audio"]) for dupe in dupes] == [  # noqa: S101
+        ("1080p", "WEB-DL", True, "Dual Áudio"),
+        ("2160p", "Remux", False, "Dual Áudio"),
+    ]
+    assert dupes[1]["flags"] == ["DV", "HDR10"]  # noqa: S101
+
+
+def test_release_details_reads_series_resolution_tags():
+    row = BeautifulSoup("<tr><td>➟ [MKV / x264 / WEB-DL / Full HD / NETFLIX / FREE]</td></tr>", "html.parser").find("tr")
+
+    assert BJShare.release_details(row, None, "Legendado") == {"res": "1080p", "type": "WEB-DL", "bjs_audio": "Legendado"}  # noqa: S101
+
+
+@pytest.mark.parametrize("res, kept", [("1080p", True), ("720p", False), (None, False)])
+def test_filter_dupes_uses_listed_resolution_when_name_has_none(res, kept):
+    from src.dupe_checking import DupeChecker
+
+    meta = Meta(
+        {
+            "category": "MOVIE",
+            "type": "WEBDL",
+            "resolution": "1080p",
+            "name": "Fictional Film 2019 1080p AMZN WEB-DL DD+ 5.1 H.264-Example",
+            "uuid": "Fictional.Film.2019.1080p.AMZN.WEB-DL.DDP5.1.H.264-Example",
+            "filelist": ["Fictional.Film.2019.1080p.AMZN.WEB-DL.DDP5.1.H.264-Example.mkv"],
+        }
+    )
+    candidate = {"name": "Filme.Ficticio.2019.AMZN.WEB-DL.DDP5.1.H.264-Other.mkv", "size": "5.83 GiB", "id": "100", "res": res}
+
+    result = asyncio.run(DupeChecker({"DEFAULT": {}}).filter_dupes([candidate], meta, "BJSHARE"))
+
+    assert bool(result) is kept  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    "tags, header, expected",
+    [
+        ("MKV / x264 / Blu-ray / Extended Edition / IMAX / FREE", "1080p", {"res": "1080p", "type": "Encode", "flags": ["extended", "imax"]}),
+        ("MKV / H.264 / BDRip / Director's Cut", "720p", {"res": "720p", "type": "Encode", "flags": ["directors"]}),
+        ("ISO / H.264 / Blu-ray / 3D Half SBS / BD50", "1080p", {"res": "1080p", "type": "Full Disc", "flags": ["3D"]}),
+        ("ISO / MPEG-2 / DVD5", "480p", {"res": "480p", "type": "Full Disc"}),
+        ("MKV / H.265 / WEB / Remasterização 4K / Dolby Vision / HDR10+", "2160p", {"res": "2160p", "type": "WEB-DL", "flags": ["DV", "HDR10+", "4kremaster"]}),
+        ("AVI / XviD / BRRip", "480p", {"res": "480p", "type": "BRRip"}),
+        ("MKV / H.264 / HDTV / SD", None, {"res": "480p", "type": "HDTV"}),
+        ("MKV / H.264 / WEBRip / HD", None, {"res": "720p", "type": "WEBRip"}),
+    ],
+)
+def test_release_details_reads_site_tags(tags, header, expected):
+    row = BeautifulSoup(f"<tr><td>[ | ] ➟ [{tags}]</td></tr>", "html.parser").find("tr")
+
+    assert BJShare.release_details(row, header, None) == expected  # noqa: S101
+
+
+def test_audio_label_reads_national_header():
+    assert BJShare.audio_label("  Torrents   Nacionais ") == "Nacional"  # noqa: S101
+
+
+@pytest.mark.parametrize("tag, internal", [("-Mine", True), ("-Example", False), ("", False)])
+def test_search_existing_records_internal_upload(tag, internal):
+    from src.slot_rules.trackers.bjshare import INTERNAL_UPLOAD_KEY
+
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "")
+    meta.tag = tag
+
+    asyncio.run(tracker.search_existing(meta))
+
+    assert getattr(meta, INTERNAL_UPLOAD_KEY) is internal  # noqa: S101
+
+
+@pytest.mark.parametrize("exemption, internal", [(True, True), (False, False)])
+def test_search_existing_internal_dupe_exemption_can_be_turned_off(exemption, internal):
+    from src.slot_rules.trackers.bjshare import INTERNAL_UPLOAD_KEY
+
+    tracker, meta = audio_search("MOVIE", "Dual Áudio", "")
+    tracker.config["TRACKERS"]["BJSHARE"]["internal_dupe_exemption"] = exemption
+    meta.tag = "-Mine"
+
+    asyncio.run(tracker.search_existing(meta))
+
+    assert getattr(meta, INTERNAL_UPLOAD_KEY) is internal  # noqa: S101
+    assert tracker.is_internal_upload(meta) is True  # noqa: S101
+
+
+def test_release_details_reads_open_matte():
+    row = BeautifulSoup("<tr><td>➟ [MKV / x264 / Blu-ray / Open Matte]</td></tr>", "html.parser").find("tr")
+
+    assert BJShare.release_details(row, "1080p", None)["flags"] == ["open_matte"]  # noqa: S101
+
+
+def bare_tracker(main_tmdb_data: dict | None = None) -> BJShare:
+    tracker = object.__new__(BJShare)
+    tracker.main_tmdb_data = main_tmdb_data or {}
+    BJShare.already_has_the_info = False
+    BJShare.database_title = ""
+    return tracker
+
+
+@pytest.mark.parametrize(
+    "audio, expected",
+    [
+        ("DTS:X 7.1", "DTS:X"),
+        ("DD+ 5.1 Atmos", "E-AC-3"),
+        ("E-AC-3 JOC 5.1", "E-AC-3"),
+        ("DTS-ES 6.1", "DTS"),
+        ("TrueHD 7.1 Atmos", "TrueHD"),
+    ],
+)
+def test_get_audio_codec_uses_only_form_options(audio, expected):
+    assert bare_tracker().get_audio_codec(Meta(audio=audio)) == expected  # noqa: S101
+    assert expected in BJShare.AUDIO_CODECS  # noqa: S101
+
+
+def test_get_release_date_uses_english_month_names():
+    tracker = bare_tracker({"release_date": "2001-10-04"})
+    assert tracker.get_release_date() == "04 Oct 2001"  # noqa: S101
+
+
+def test_get_container_keeps_iso():
+    assert bare_tracker().get_container(Meta(category="MOVIE", container="iso")) == "ISO"  # noqa: S101
+
+
+def test_get_audio_without_audio_track_is_sem_audio():
+    meta = Meta(category="MOVIE", language_checked=True, mediainfo={"media": {"track": [{"@type": "General"}, {"@type": "Video"}]}})
+    assert asyncio.run(bare_tracker().get_audio(meta)) == "Sem Áudio"  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    "subtitle_name, expected",
+    [
+        ("Fictional.Movie.2020.1080p.WEB-DL.pt-BR.srt", "Arquivos Separados"),
+        ("Fictional.Movie.2020.1080p.WEB-DL.por.srt", "Arquivos Separados"),
+        ("Subs/2_Portuguese.srt", "Arquivos Separados"),
+        ("Fictional.Movie.2020.1080p.WEB-DL.pt-PT.srt", "Nenhuma"),
+        ("Fictional.Movie.2020.1080p.WEB-DL.en.srt", "Nenhuma"),
+        ("Fictional.Movie.BR.2020.1080p.WEB-DL.srt", "Nenhuma"),
+    ],
+)
+def test_get_subtitle_reads_separate_portuguese_file(subtitle_name, expected):
+    meta = Meta(
+        language_checked=True,
+        subtitle_languages=["English"],
+        filelist=["/media/Fictional.Movie.BR.2020.1080p.WEB-DL.mkv" if ".BR." in subtitle_name else "/media/Fictional.Movie.2020.1080p.WEB-DL.mkv"],
+        subtitle_files=[f"/media/{subtitle_name}"],
+    )
+    assert asyncio.run(bare_tracker().get_subtitle(meta)) == expected  # noqa: S101
+
+
+def test_get_subtitle_prefers_embedded_portuguese_over_separate_file():
+    meta = Meta(language_checked=True, subtitle_languages=["Portuguese"], filelist=["/media/Movie.mkv"], subtitle_files=["/media/Movie.pt-BR.srt"])
+    assert asyncio.run(bare_tracker().get_subtitle(meta)) == "Embutida"  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    "aka, expected",
+    [
+        ("AKA Kyojin no Shingeki", "Attack of Giants/Kyojin no Shingeki"),
+        ("AKA 巨人の進撃", "Attack of Giants"),
+        ("AKA Attack of Giants", "Attack of Giants"),
+        ("", "Attack of Giants"),
+    ],
+)
+def test_get_titles_joins_anime_romaji(aka, expected):
+    meta = Meta(
+        category="TV",
+        anime=True,
+        title="Attack of Giants",
+        aka=aka,
+        imdb_info={"title": "Attack of Giants"},
+        tmdb_localized_data={"pt-BR": {"main": {"name": "Ataque dos Gigantes"}}},
+    )
+    assert bare_tracker().get_titles(meta)[0] == expected  # noqa: S101
+
+
+def test_get_titles_keeps_database_title_for_anime():
+    tracker = bare_tracker()
+    BJShare.database_title = "Existing/Group Title"
+    try:
+        meta = Meta(
+            category="TV",
+            anime=True,
+            title="Attack of Giants",
+            aka="AKA Kyojin no Shingeki",
+            imdb_info={"title": "Attack of Giants"},
+            tmdb_localized_data={"pt-BR": {"main": {}}},
+        )
+        assert tracker.get_titles(meta)[0] == "Existing/Group Title"  # noqa: S101
+    finally:
+        BJShare.database_title = ""
+
+
+def test_remaster_title_reads_atmos_from_mediainfo():
+    tracks = [{"@type": "General"}, {"@type": "Audio", "Format": "E-AC-3", "Format_AdditionalFeatures": "JOC"}]
+    meta = Meta(audio="DD+ 5.1", mediainfo={"media": {"track": tracks}})
+    assert "Dolby Atmos" in bare_tracker().build_remaster_title(meta)  # noqa: S101
+
+
+def test_get_credits_falls_back_to_localized_tmdb_credits():
+    tracker = bare_tracker({"credits": {"cast": [{"name": "Ana Exemplo"}, {"name": "Bruno Ficticio"}], "crew": [{"job": "Director", "name": "Carla Diretora"}]}})
+    meta = Meta(category="MOVIE")
+    assert asyncio.run(tracker.get_credits(meta, "cast")) == "Ana Exemplo, Bruno Ficticio"  # noqa: S101
+    assert asyncio.run(tracker.get_credits(meta, "director")) == "Carla Diretora"  # noqa: S101
+
+
+def test_get_credits_creator_of_a_movie_is_its_director():
+    meta = Meta(category="MOVIE", anime=True, tmdb_directors=["Carla Diretora"])
+    assert asyncio.run(bare_tracker().get_credits(meta, "creator")) == "Carla Diretora"  # noqa: S101
+
+
+def test_get_credits_optional_field_does_not_ask(monkeypatch):
+    async def fail_ask(*_args, **_kwargs):
+        raise AssertionError("asked")
+
+    monkeypatch.setattr("src.trackers.GAZELLE.bjshare.ask", fail_ask)
+    assert asyncio.run(bare_tracker().get_credits(Meta(category="MOVIE"), "director", ask_if_missing=False)) == ""  # noqa: S101
+
+
+@pytest.mark.parametrize("anime, genres, expected", [(True, ["Animation", "Hentai"], "1"), (True, ["Animation"], "2"), (False, ["Hentai"], "2")])
+def test_get_adulto_marks_hentai_anime(anime, genres, expected):
+    assert bare_tracker().get_adulto(Meta(category="TV", anime=anime, genres=genres)) == expected  # noqa: S101

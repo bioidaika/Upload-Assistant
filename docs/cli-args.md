@@ -77,7 +77,7 @@ If you pass a `.txt` file as the main positional input path (without specifying 
 - `-comps_index`, `--comparison_index N`: Which comparison index is the “main” images (required when using `--comparison`).
 - `-menus`, `--disc-menus PATH`: Raw Disc only (Blu-ray/DVD). Folder containing disc menu screenshots (all images in folder are used).
 - `-ih`, `--imghost HOST`: Select image host.
-  - Choices: `catbox`, `imgbb`, `imgbox`, `pixhost`, `lensdump`, `ptscreens`, `onlyimage`, `dalexni`, `zipline`, `midnightscene`, `passtheimage`, `seedpool_cdn`, `utppm`, `lostimg`.
+  - Choices: `catbox`, `freeimage`, `imgbb`, `imgbox`, `pixhost`, `lensdump`, `ptscreens`, `onlyimage`, `dalexni`, `zipline`, `midnightscene`, `passtheimage`, `seedpool_cdn`, `utppm`, `lostimg`.
 - `-siu`, `--skip-imagehost-upload`: Skip uploading images to an image host.
 
 ## Description inputs
@@ -206,6 +206,9 @@ Thise will use the specified hash to get tracker ids from qBitTorrent or rTorren
 ## Upload selection / dupe / requests
 
 - `-tk`, `--trackers LIST`: Upload only to these trackers (instead of a default torrent list from config).
+  - [RetroToon World](https://retrotoon.world/rules.php) accepts animation only. Under `TRACKERS.RETROTOON`, set `api_key` to your upload API key and `passkey` to your torrent/RSS passkey. For non-anime TV set `tv_category` to `1` (Retro Cartoons) or `2` (Modern Cartoons). Review the [categories](https://github.com/RetroToom/arr/blob/main/retrotoonworld.yml) before submitting. Check for duplicates with `python upload.py "path/to/video.mkv" --trackers RETROTOON --site-check`. If an accepted release is not yet available for automatic seeding, download the published torrent from the site instead of uploading again.
+    - Review the actual video, screenshots, credits and file names. Metadata flags cannot establish whether a release is appropriate. Ask staff about hybrids. Check the title, year, season and episode numbering, source, resolution, languages and any gaps in a pack.
+    - Explain alternate editions in the title and description. For a [repack](https://retrotoon.world/faq.php), include a correction note in the release description. Confirm you have permission to share the material and follow the site's client and seeding rules.
   - Accepts comma-separated canonical tracker names or per-tracker `cli_alias` values from config, case-insensitively (e.g. `--trackers CBR,beyondhd` selects `CAPYBARABR` and `BEYONDHD`).
 - `-rtk`, `--trackers-remove LIST`: Remove only these trackers when processing default trackers.
 - `-tpc`, `--trackers-pass N`: How many trackers must pass checks (dupe/banned-group/etc) for the uploading process to complete.
@@ -256,7 +259,7 @@ policy.
 
 ## Torrent client integration
 
-- `-client`, `--client NAME`: Use this torrent client instead of default.
+- `-client`, `--client NAME[,NAME...]`: Use these torrent clients instead of the configured ones. Separate several clients with commas (for example `--client qbit,rtorrent`); new torrents are added to each of them, and existing torrents are searched for in each of them. `--client none` skips the client entirely.
 - `-qbt`, `--qbit-tag TAG`: Add to qBittorrent with this tag.
 - `-qbc`, `--qbit-cat CATEGORY`: Add to qBittorrent with this category.
 - `-qbcon`, `--qbit-bw-control`: Enable all qBittorrent bandwidth checks for the upload workflow.

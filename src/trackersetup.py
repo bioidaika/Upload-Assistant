@@ -77,7 +77,8 @@ STATIC_AUTH_TYPES: dict[str, str | None] = {
     "1PTBA": "cookies",
     "AITHER": "unit3d_api",
     "ALPHARATIO": "cookies",
-    "AMIGOSSHARE": "cookies",
+    "AMIGOSSHARE": "other_api",
+    "ANIMECOVE": "unit3d_api",
     "ANTHELION": "other_api",
     "ASIANCINEMA": "unit3d_api",
     "AVISTAZ": "cookies",
@@ -155,8 +156,10 @@ STATIC_AUTH_TYPES: dict[str, str | None] = {
     "REELFLIX": "unit3d_api",
     "RETROFLIX": "other_api",
     "RETROMOVIESCLUB": "unit3d_api",
+    "RETROTOON": "other_api",
     "ROCKETHD": "unit3d_api",
     "SAMARITANO": "unit3d_api",
+    "SEEDCORE": "unit3d_api",
     "SEEDPOOL": "unit3d_api",
     "SHADOW": "unit3d_api",
     "SHAREISLAND": "unit3d_api",
@@ -347,6 +350,75 @@ class TrackerSetup:
         if meta.get("screenshots_in_description") or getattr(plan, "comparison", None) == "description":
             message += "\n\n(Note: User says comparison screenshots are in description)."
         return message
+
+    def _build_self_trumpable_report_message(
+        self,
+        meta: Meta,
+        tracker: str,
+        torrent_id: str | int,
+        tracker_instance: Any,
+    ) -> str:
+        """Build the self-report message asking staff to mark a mismatched release trumpable."""
+        torrent_name = meta.get(f"{tracker}_name") or meta.name or meta.title or "Unknown Release"
+        base_url = str(getattr(tracker_instance, "base_url", "") or "").rstrip("/")
+        torrent_url = f"{base_url}/torrents/{torrent_id}" if base_url else f"Torrent ID: {torrent_id}"
+
+        reasons_list = meta.self_trumpable_reasons or ["Scene archive mismatch detected via srrDB."]
+        reasons_formatted = "\n".join(f"• {r}" for r in reasons_list)
+
+        return (
+            "Trumpable Request (Self-Report via Upload-Assistant):\n\n"
+            f"• Target torrent: {torrent_name}\n"
+            f"• Link: {torrent_url}\n"
+            f"• Detected issues:\n{reasons_formatted}\n\n"
+            "• Note: This release was uploaded in automated mode (-uaa) so that content is available to members. "
+            "The uploader requests staff to mark this release as trumpable to allow an untouched scene release "
+            "or proper P2P encode to trump/replace it."
+        )
+
+    async def make_self_trumpable_report(self, meta: Meta, tracker: str) -> bool:
+        """Create a self-report requesting staff to mark the newly uploaded torrent as trumpable."""
+        from src.trump_reports import post_trump_report
+
+        logger.debug(f"[bold green]Creating trumpable self-report on {tracker}[/bold green]")
+
+        tracker_instance = self._create_tracker_instance(tracker)
+        if not tracker_instance:
+            logger.info(f"[red]Tracker {tracker} is not registered in tracker_class_map[/red]")
+            return False
+
+        trumping_url = getattr(tracker_instance, "trumping_url", None)
+        trump_reports_url = getattr(tracker_instance, "trump_reports_url", None)
+        if isinstance(trumping_url, str) and "/trumping-reports" in trumping_url:
+            create_url = trumping_url.replace("/filter", "/create") if "/filter" in trumping_url else f"{trumping_url.rstrip('/')}/create"
+        elif isinstance(trump_reports_url, str) and "/trumping-reports" in trump_reports_url:
+            create_url = f"{trump_reports_url.rstrip('/')}/create"
+        else:
+            logger.debug(f"Tracker {tracker} does not support standalone trumping self-reports; skipping.")
+            return False
+
+        status_map = meta.tracker_status or {}
+        tracker_status_info = status_map.get(tracker, {})
+        torrent_id = tracker_status_info.get("torrent_id")
+        if not torrent_id:
+            logger.info(f"[red]No torrent ID found in meta for newly uploaded torrent on {tracker}[/red]")
+            return False
+
+        message = self._build_self_trumpable_report_message(meta, tracker, torrent_id, tracker_instance)
+        payload: JsonDict = {
+            "reported_torrent_id": str(torrent_id),
+            "trumping_torrent_id": None,
+            "message": message,
+        }
+        return await post_trump_report(
+            meta,
+            self.config,
+            tracker,
+            tracker_instance,
+            create_url,
+            payload,
+            action_label="trumpable self-report",
+        )
 
     def filter_unsupported_trackers(self, meta: Meta) -> None:
         category = meta.category
@@ -642,7 +714,7 @@ class TrackerSetup:
         if "taoe" in group_tags:
             group_tags = "taoe"
 
-        if tracker.upper() in ("AITHER", "CAPYBARABR", "DARKPEERS", "INFINITYHD", "LST", "LUMINARR", "SPEEDAPP", "ULCX", "VULTU", "ZENITH"):
+        if tracker.upper() in ("AITHER", "ANIMECOVE", "CAPYBARABR", "DARKPEERS", "INFINITYHD", "LST", "LUMINARR", "MIDNIGHTSCENE", "SPEEDAPP", "ULCX", "VULTU", "ZENITH"):
             file_path = await self.get_banned_groups(meta, tracker)
             if file_path == "empty":
                 logger.info(f"[bold red]No banned groups found for '{tracker}'.")
@@ -653,6 +725,8 @@ class TrackerSetup:
                     return False
                 # Keep checking against the tracker's built-in list.
                 logger.info(f"[bold yellow]Failed to load banned groups for '{tracker}', using the built-in list.")
+
+            built_in_groups = list(banned_group_list)
 
             # Load the banned groups from the file
             try:
@@ -668,6 +742,11 @@ class TrackerSetup:
                         banned_group_list = with_reasons
                     elif banned_groups:
                         banned_group_list = banned_groups.split(", ")
+
+                    if tracker.upper() == "LUMINARR":
+                        # The synced TRaSH list misses groups that the site bans, so check the built-in list too.
+                        synced = {str(item[0] if isinstance(item, list) else item).lower() for item in banned_group_list}
+                        banned_group_list = [*banned_group_list, *(group for group in built_in_groups if str(group).lower() not in synced)]
 
             except (FileNotFoundError, json.JSONDecodeError) as e:
                 problem = "not found" if isinstance(e, FileNotFoundError) else "could not be parsed"
@@ -841,6 +920,11 @@ class TrackerSetup:
                 type_mapping = cast(JsonDict, await tracker_instance.get_type_id(meta, mapping_only=True))
                 type_name = meta.type
                 type_ids: list[Any] = [type_mapping.get(type_name)] if type_name else []
+                if None in type_ids:
+                    # Some trackers key their types by their own names; use the release's resolved type.
+                    resolved = (await tracker_instance.get_type_id(meta)).get("type_id")
+                    if resolved in type_mapping.values():
+                        type_ids = [resolved]
                 if None in type_ids:
                     logger.warning("[yellow]Warning: Type in meta not found in tracker type mapping.[/yellow]")
 
@@ -1034,7 +1118,7 @@ class TrackerSetup:
             try:
                 url = tracker_instance.requests_url
             except AttributeError:
-                if tracker_name.upper() not in ("AMIGOSSHARE", "BJSHARE", "FUNFILE", "HDSPACE", "AVISTAZ", "CINEMAZ", "PRIVATEHD"):
+                if tracker_name.upper() not in ("BJSHARE", "FUNFILE", "HDSPACE", "AVISTAZ", "CINEMAZ", "PRIVATEHD"):
                     # tracker without requests url not supported
                     return False
 
@@ -1042,7 +1126,7 @@ class TrackerSetup:
                 if not url:
                     return False
                 requests = await self.bhd_request_check(meta, tracker_name, url)
-            elif tracker_name.upper() in ("AMIGOSSHARE", "BJSHARE", "FUNFILE", "HDSPACE", "AVISTAZ", "CINEMAZ", "PRIVATEHD", "MTEAM", "ORPHEUS", "VULTU"):
+            elif tracker_name.upper() in ("BJSHARE", "FUNFILE", "HDSPACE", "AVISTAZ", "CINEMAZ", "PRIVATEHD", "MTEAM", "ORPHEUS", "VULTU"):
                 # These trackers have custom request handling
                 requests = cast(list[JsonDict], await tracker_instance.get_requests(meta))
                 for request in requests or []:
@@ -1063,6 +1147,11 @@ class TrackerSetup:
                 type_mapping = cast(JsonDict, await tracker_instance.get_type_id(meta, mapping_only=True))
                 type_name = meta.type
                 type_ids: list[Any] = [type_mapping.get(type_name)] if type_name else []
+                if None in type_ids:
+                    # Some trackers key their types by their own names; use the release's resolved type.
+                    resolved = (await tracker_instance.get_type_id(meta)).get("type_id")
+                    if resolved in type_mapping.values():
+                        type_ids = [resolved]
                 if None in type_ids:
                     logger.warning("[yellow]Warning: Type in meta not found in tracker type mapping.[/yellow]")
 
@@ -1331,6 +1420,7 @@ tracker_class_map: Any = LazyTrackerDict(
         "AITHER": ("src.trackers.UNIT3D.aither", "Aither"),
         "ALPHARATIO": ("src.trackers.GAZELLE.alpharatio", "AlphaRatio"),
         "AMIGOSSHARE": ("src.trackers.amigosshare", "AmigosShare"),
+        "ANIMECOVE": ("src.trackers.UNIT3D.animecove", "AnimeCove"),
         "ANTHELION": ("src.trackers.GAZELLE.anthelion", "Anthelion"),
         "ASIANCINEMA": ("src.trackers.UNIT3D.asiancinema", "AsianCinema"),
         "AVISTAZ": ("src.trackers.AVISTAZ.avistaz", "AvistaZ"),
@@ -1408,8 +1498,10 @@ tracker_class_map: Any = LazyTrackerDict(
         "REELFLIX": ("src.trackers.UNIT3D.reelflix", "ReelFlix"),
         "RETROFLIX": ("src.trackers.retroflix", "RetroFlix"),
         "RETROMOVIESCLUB": ("src.trackers.UNIT3D.retromoviesclub", "RetroMoviesClub"),
+        "RETROTOON": ("src.trackers.retrotoon", "RetroToon"),
         "ROCKETHD": ("src.trackers.UNIT3D.rockethd", "RocketHD"),
         "SAMARITANO": ("src.trackers.UNIT3D.samaritano", "Samaritano"),
+        "SEEDCORE": ("src.trackers.UNIT3D.seedcore", "SeedCore"),
         "SEEDPOOL": ("src.trackers.UNIT3D.seedpool", "Seedpool"),
         "SHADOW": ("src.trackers.UNIT3D.shadow", "Shadow"),
         "SHAREISLAND": ("src.trackers.UNIT3D.shareisland", "ShareIsland"),

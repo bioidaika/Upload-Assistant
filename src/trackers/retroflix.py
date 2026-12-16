@@ -8,11 +8,20 @@ import aiofiles
 import httpx
 
 from src import payload_preview
+from src.bbcode import BBCODE
 from src.cogs.redaction import Redaction
 from src.console import logger
 from src.get_desc import DescriptionBuilder
 from src.meta import Meta
 from src.trackers.common import Common
+
+
+def bearer_authorization(token: object) -> str:
+    """The Authorization value for an API token, accepting one saved with or without "Bearer "."""
+    value = str(token or "").strip()
+    if not value or value.lower().startswith("bearer "):
+        return value
+    return f"Bearer {value}"
 
 
 class RetroFlix:
@@ -23,7 +32,6 @@ class RetroFlix:
     base_url = "https://retroflix.club"
 
     auth_type = "other_api"
-    optional_setup_keys = frozenset({"username", "password"})
     tracker = "RETROFLIX"
     display_name = "RetroFlix"
     allows_bloated_audio = True
@@ -32,23 +40,33 @@ class RetroFlix:
     upload_url = f"{base_url}/api/upload"
     search_url = f"{base_url}/api/torrent"
     torrent_url = f"{base_url}/browse/t/"
-    forum_link = f"{base_url}/forums.php?action=viewtopic&topicid=3619"
+    api_keys_url = f"{base_url}/profile/api-keys"
     tracker_urls = ("peer.retroflix",)
     supported_categories = ("TV", "MOVIE")
 
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
 
+    def _headers(self) -> dict[str, str]:
+        """Headers for API calls, with the token sent the way the API documents it (Bearer)."""
+        return {"accept": "application/json", "Authorization": bearer_authorization(self.config["TRACKERS"][self.tracker].get("api_key", ""))}
+
     async def get_data(self, meta: Meta, preview: bool = False) -> dict[str, Any]:
-        """Build the upload form; a ``preview`` leaves out the MediaInfo/BDInfo and screenshots."""
+        """Build the upload form; a ``preview`` leaves out the description, MediaInfo/BDInfo and screenshots."""
         mi_dump = bd_dump = None
+        description = ""
         if not preview:
-            await DescriptionBuilder(self.tracker, self.config).general_description_generator(
+            # The site shows the screenshots field in its own section, so they stay out of the description.
+            # Use the fixed-width TMDB logo and keep only the user's custom signature.
+            description = await DescriptionBuilder(self.tracker, self.config).general_description_generator(
                 meta,
                 mediainfo=False,
                 nfo=False,
-                signature=self.forum_link,
+                screenshots=False,
+                ua_signature=False,
             )
+            # Any other sized image (menu shots, plots, covers) falls back to a plain [img].
+            description = BBCODE().remove_img_resize(description)
             if meta.bdinfo:
                 async with aiofiles.open(f"{meta.base_dir}{'/' + 'tmp' + '/'}{meta.uuid}/BD_SUMMARY_00.txt", encoding="utf-8") as f:
                     bd_dump = await f.read()
@@ -62,14 +80,14 @@ class RetroFlix:
         imdb_url = str(imdb_url_value) if imdb_url_value else ""
         json_data: dict[str, Any] = {
             "name": await self.get_name(meta),
-            # description does not work for some reason
+            # Short description, typically a genre list; the site fills it from IMDb.
             "description": "",
             # editing mediainfo so that instead of 1 080p its 1,080p as site mediainfo parser wont work other wise.
             "mediaInfo": re.sub(r"(\d+)\s+(\d+)", r"\1,\2", mi_dump or "") if bd_dump is None else f"{bd_dump}",
             "nfo": "",
             "url": f"{imdb_url}/" if imdb_url else "",
-            # auto pulled from IMDB
-            "descr": "",
+            # Long description (BBCode), shown under "Description"; the IMDb plot is shown separately.
+            "descr": description,
             "poster": meta.artwork_url,
             "type": "401" if meta.category == "MOVIE" else "402",
             "screenshots": screenshots,
@@ -84,12 +102,15 @@ class RetroFlix:
             "description": payload_preview.readonly("Description"),
             "nfo": payload_preview.readonly("NFO"),
             "url": payload_preview.text("IMDb URL"),
-            "descr": payload_preview.readonly("Plot"),
             "poster": payload_preview.text("Poster URL", max_length=1000),
             "type": payload_preview.choice("Category", {"MOVIE": "401", "TV": "402"}, by_label=True),
             "isAnonymous": payload_preview.flag("Anonymous", on=True, off=False),
         }
-        deferred = {"mediaInfo": "Read from the MediaInfo/BDInfo report at upload time", "screenshots": "Uploaded after this question"}
+        deferred = {
+            "descr": payload_preview.DESCRIPTION_NOTE,
+            "mediaInfo": "Read from the MediaInfo/BDInfo report at upload time",
+            "screenshots": "Uploaded after this question",
+        }
         return payload_preview.describe(self.tracker, await self.get_data(meta, preview=True), specs, deferred=deferred)
 
     async def upload(self, meta: Meta) -> bool:
@@ -112,11 +133,7 @@ class RetroFlix:
             base64_message = base64_encoded_data.decode("utf-8")
             json_data["file"] = base64_message
 
-        headers: dict[str, Any] = {
-            "accept": "application/json",
-            "Content-Type": "application/json",
-            "Authorization": self.config["TRACKERS"][self.tracker]["api_key"].strip(),
-        }
+        headers = {**self._headers(), "Content-Type": "application/json"}
 
         if meta.debug is False:
             try:
@@ -203,7 +220,7 @@ class RetroFlix:
             debug_data = json_data.copy()
             if debug_data.get("file"):
                 debug_data["file"] = f"{str(debug_data['file'])[:10]}..."
-            logger.info(Redaction.redact_private_info(debug_data))
+            logger.info(Redaction.redact_private_info(debug_data), extra={"markup": False})
             meta.tracker_status[self.tracker]["status_message"] = "Debug mode enabled, not uploading."
             await common.create_torrent_for_upload(meta, f"{self.tracker}" + "_DEBUG", f"{self.tracker}" + "_DEBUG", announce_url="https://fake.tracker")
             return True  # Debug mode - simulated success
@@ -304,11 +321,8 @@ class RetroFlix:
             Returns empty list if search fails.
         """
         dupes: list[dict[str, Any]] = []
-        headers: dict[str, Any] = {
-            "accept": "application/json",
-            "Authorization": self.config["TRACKERS"][self.tracker]["api_key"].strip(),
-        }
-        params = {"includingDead": "1"}
+        headers = self._headers()
+        params = {"includingDead": "included"}
 
         imdb_id_value = meta.imdb_id or 0
         if imdb_id_value != 0:
@@ -347,116 +361,34 @@ class RetroFlix:
 
         return dupes
 
-    async def api_test(self, meta: Meta) -> bool | None:
-        """Test if the stored API key is valid.
+    async def api_test(self, meta: Meta) -> bool:
+        """Check the configured API key; the tracker is skipped when it is missing or rejected.
 
-        RETROFLIX API keys expire weekly, so this method validates the current key
-        and generates a new one if needed.
-
-        Args:
-            meta: Metadata dictionary containing base directory path.
-
-        Returns:
-            True if API key is valid, None if key generation was attempted.
+        Keys are created at the profile's API keys page and may never expire. Upload
+        Assistant does not log in for a key: every login made the site create a new
+        14-day key.
         """
-        headers: dict[str, Any] = {
-            "accept": "application/json",
-            "Authorization": self.config["TRACKERS"][self.tracker]["api_key"].strip(),
-        }
-
+        if not str(self.config["TRACKERS"][self.tracker].get("api_key", "")).strip():
+            return self._api_key_problem(meta, "No API key configured")
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.get(f"{self.base_url}/api/test", headers=headers)
-
-                if response.status_code != 200:
-                    logger.info(f"{self.tracker}: [bold red]Your API key is incorrect SO generating a new one")
-                    await self.generate_new_api(meta)
-                    return None
-                return True
+                response = await client.get(f"{self.base_url}/api/test", headers=self._headers())
         except httpx.RequestError as e:
-            logger.info(f"{self.tracker}: [bold red]Error testing API: {e!s}")
-            await self.generate_new_api(meta)
-            return None
-        except Exception as e:
-            logger.error(f"{self.tracker}: [bold red]Unexpected error testing API: {e!s}")
-            await self.generate_new_api(meta)
-            return None
+            logger.info(f"{self.tracker}: [bold red]Could not reach the API: {e!s}")
+            return False
+        if response.status_code == 200:
+            return True
+        if response.status_code in (401, 403):
+            return self._api_key_problem(meta, "The API key was rejected or has expired")
+        # The site answers a malformed key with HTTP 500 rather than 401.
+        return self._api_key_problem(meta, f"Unexpected response while testing the API key (HTTP {response.status_code}); check that it was copied in full")
 
-    async def generate_new_api(self, meta: Meta) -> bool | None:
-        """Generate a new API key for RETROFLIX tracker.
-
-        Authenticates using username/password and retrieves a new API token,
-        then updates both the in-memory config and the config file on disk.
-
-        Args:
-            meta: Metadata dictionary containing base directory path for config file location.
-
-        Returns:
-            True if new API key was successfully generated and saved, None otherwise.
-        """
-        headers = {
-            "accept": "application/json",
-        }
-
-        json_data = {
-            "username": self.config["TRACKERS"][self.tracker]["username"],
-            "password": self.config["TRACKERS"][self.tracker]["password"],
-        }
-
-        base_dir = meta.base_dir if meta.base_dir is not None else "."
-        config_path = f"{base_dir}/data/config.py"
-
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(f"{self.base_url}/api/login", headers=headers, json=json_data)
-
-            if response.status_code == 201:
-                token = response.json().get("token")
-                if token:
-                    try:
-                        # Update the in-memory config dictionary
-                        self.config["TRACKERS"][self.tracker]["api_key"] = token
-
-                        # Now we update the config file on disk using utf-8 encoding
-                        async with aiofiles.open(config_path, encoding="utf-8") as file:
-                            config_data = await file.read()
-
-                        # Find the RETROFLIX tracker and replace the api_key value (supports single/double quotes and multiline blocks)
-                        pattern = r"(['\"]RETROFLIX['\"]\s*:\s*{.*?['\"]api_key['\"]\s*:\s*)(['\"])[^'\"]*(['\"])"
-                        new_config_data, replacements = re.subn(
-                            pattern,
-                            rf"\1\2{token}\3",
-                            config_data,
-                            count=1,
-                            flags=re.DOTALL,
-                        )
-                        if replacements == 0:
-                            logger.info(f"{self.tracker}: [bold red]Failed to update RETROFLIX api_key in config file.")
-                            return None
-
-                        # Write the updated config back to the file
-                        async with aiofiles.open(config_path, "w", encoding="utf-8") as file:
-                            await file.write(new_config_data)
-
-                        logger.info(f"{self.tracker}: [bold green]API Key successfully saved to {config_path}")
-                        return True
-                    except Exception as e:
-                        logger.info(f"{self.tracker}: [bold red]Failed to update config file: {e!s}")
-                        return None
-                else:
-                    logger.info(f"{self.tracker}: [bold red]API response does not contain a token.")
-                    return None
-            else:
-                logger.info(f"{self.tracker}: [bold red]Error getting new API key: {response.status_code}, please check username and password in the config.")
-                return None
-
-        except httpx.RequestError as e:
-            logger.info(f"{self.tracker}: [bold red]An error occurred while requesting the API: {e!s}")
-            return None
-
-        except Exception as e:
-            logger.info(f"{self.tracker}: [bold red]An unexpected error occurred: {e!s}")
-            return None
+    def _api_key_problem(self, meta: Meta, problem: str) -> bool:
+        """Explain how to get a working key, for the log and the results panel; always False."""
+        message = f"{problem}. Create one at {self.api_keys_url} (leave Expires at blank for a key that never expires) and set it as api_key."
+        logger.info(f"{self.tracker}: [bold red]{message}")
+        meta.tracker_status.setdefault(self.tracker, {})["status_message"] = message
+        return False
 
     async def get_name(self, meta: Meta) -> str:
         return meta.name

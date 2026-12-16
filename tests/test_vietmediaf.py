@@ -1964,6 +1964,64 @@ async def test_vietmediaf_season_pack_hdr_upgrade_reports_hdr_reason_not_season_
     assert "full season pack replacement" in ep_payload["message"]
 
 
+@pytest.mark.asyncio
+async def test_vietmediaf_self_trumpable_report_uses_create_endpoint_and_six_retries(monkeypatch: pytest.MonkeyPatch):
+    from src import trump_reports
+    from src.trackersetup import TrackerSetup
+
+    calls: list[tuple[str, dict[str, Any], dict[str, str]]] = []
+
+    class FakeResponse:
+        def __init__(self, status_code: int, body: dict[str, Any] | None = None) -> None:
+            self.status_code = status_code
+            self.headers: dict[str, str] = {}
+            self._body = body or {}
+
+        def json(self) -> dict[str, Any]:
+            return self._body
+
+    class FakeClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "FakeClient":
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+        async def post(self, url: str, headers: dict[str, str], json: dict[str, Any]) -> FakeResponse:
+            calls.append((url, json, headers))
+            if len(calls) < 6:
+                return FakeResponse(503)
+            return FakeResponse(201, {"success": True})
+
+    monkeypatch.setattr(trump_reports.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(trump_reports.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr("src.api_key_expiry.observe_tracker_response", lambda *_args, **_kwargs: None)
+
+    cfg = {"DEFAULT": {}, "TRACKERS": {"VIETMEDIAF": {"api_key": "test-key"}}}
+    meta = Meta(
+        name="Example.Movie.2024.1080p.BluRay.x264-GRP",
+        VIETMEDIAF_name="Example Movie 2024 1080p BluRay x264-GRP",
+        tracker_status={"VIETMEDIAF": {"upload": True, "torrent_id": 98765}},
+        self_trumpable_report=True,
+        self_trumpable_reasons=["File size mismatch for 'example.mkv': local 100 bytes vs archived 200 bytes"],
+    )
+
+    result = await TrackerSetup(cfg).make_self_trumpable_report(meta, "VIETMEDIAF")
+
+    assert result is True
+    assert len(calls) == 6
+    url, payload, headers = calls[-1]
+    assert url == "https://tracker.vietmediaf.store/api/trumping-reports/create"
+    assert headers["Authorization"] == "Bearer test-key"
+    assert payload["reported_torrent_id"] == "98765"
+    assert payload["trumping_torrent_id"] is None
+    assert "https://tracker.vietmediaf.store/torrents/98765" in payload["message"]
+    assert "File size mismatch" in payload["message"]
+
+
 
 
 

@@ -22,6 +22,7 @@ _TRACKER_ID_ALIASES = {
     "OE": "ONLYENCODES",
     "PTP": "PASSTHEPOPCORN",
     "RHD": "ROCKETHD",
+    "SC": "SEEDCORE",
     "FLD": "FLOOD",
     "VMF": "VIETMEDIAF",
 }
@@ -244,6 +245,8 @@ class Meta:
     genre_ids: int | None = None
     genre: str = ""
     genres: list[str] = field(default_factory=list[str])
+    # Google Books volume ID of the edition found by ISBN.
+    google_books_id: str = ""
     manual_genres: str | None = None
     manual_overview: str | None = None
     hardcoded_subs: bool = False
@@ -506,11 +509,14 @@ class Meta:
     season_pack_exists: bool = False
     season_pack_id: int | str | None = None
     season_pack_incomplete: bool = False
+    season_pack_missing_episodes: list[str] = field(default_factory=list[str])
     season_pack_link: str | None = None
     season_pack_name: str = ""
     saved_ids: dict[str, str] = field(default_factory=dict[str, str])
     season: int | str | None = 0
     secondary_title: str | None = None
+    self_trumpable_report: bool = False
+    self_trumpable_reasons: list[str] = field(default_factory=list[str])
     service_longname: str = ""
     service: str | None = None
     sfx_subtitles: bool = False
@@ -685,6 +691,21 @@ class Meta:
 
         copied_dict = {k: copy.deepcopy(self[k], memo) for k in self.to_dict()}
         return Meta(copied_dict)
+
+    def requested_clients(self) -> list[str] | None:
+        """Return the clients named by --client, or None when it was not given.
+
+        The value may name several clients separated by commas. "none" (which
+        disables client use) and an unset value both return None.
+        """
+        if not isinstance(self.client, str) or self.client == "none":
+            return None
+        names: list[str] = []
+        for part in self.client.split(","):
+            name = part.strip().strip("\"'")
+            if name and name != "none" and name not in names:
+                names.append(name)
+        return names or None
 
     def populate_cast(self, limit: int = 5) -> None:
         """Build the canonical cast list from manual, IMDb, and TMDb sources."""

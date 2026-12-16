@@ -111,9 +111,8 @@ class CZTeam:
             return 28 if romanian else 20  # Movies/DVD-RO, Movies/DVD-R
         if meta.sd:
             return 19  # Movies/XviD
-        if meta.type == "HDTV" and romanian:
-            return 33  # Movies/HDTV-RO
-        return 38 if romanian else 29  # Movies-RO, Movies/HD
+        # The site files every HD movie with Romanian audio or subtitles under HDTV-RO, whatever the source.
+        return 33 if romanian else 29  # Movies/HDTV-RO, Movies/HD
 
     def get_resolution(self, meta: Meta) -> str:
         return meta.resolution if meta.resolution in self.resolutions else ""
@@ -316,7 +315,7 @@ class CZTeam:
 
         if meta.debug:
             logger.info(f"{self.tracker}: Request Data:")
-            logger.info(Redaction.redact_private_info({**data, "descr": "...[DEBUG MODE]" if data.get("descr") else ""}))
+            logger.info(Redaction.redact_private_info({**data, "descr": "...[DEBUG MODE]" if data.get("descr") else ""}), extra={"markup": False})
             tracker_status["status_message"] = "Debug mode enabled, not uploading."
             await self.common.create_torrent_for_upload(meta, f"{self.tracker}_DEBUG", f"{self.tracker}_DEBUG", announce_url="https://fake.tracker")
             return True

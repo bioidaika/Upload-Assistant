@@ -5,7 +5,7 @@ import ntpath
 import os
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, TypeIs, cast
@@ -29,7 +29,7 @@ from src.exportmi import export_info, get_conformance_error, mi_resolution, vali
 from src.get_source import get_source
 from src.imdb import imdb_manager, imdb_match_rejection
 from src.languages import languages_manager
-from src.media_extensions import VIDEO_EXTENSIONS
+from src.media_extensions import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from src.meta import Meta
 from src.region import get_distributor, get_mediainfo_service, get_region, get_service
 from src.sports import detect_sports
@@ -86,11 +86,60 @@ def extract_xxx_metadata(name: str) -> dict[str, Any]:
     return {"publisher": match.group("publisher"), "release_date": release_date, "year": int(year), "title": title}
 
 
+_TV_PATH_PATTERNS = (
+    r"(?i)[\\/](?:tv|tvshows|tv.shows|series|shows)[\\/]",
+    r"(?i)[\\/](?:season\s*\d+|s\d+)[\\/]",
+    r"(?i)[\\/](?:s\d{1,2}e\d{1,2}|s\d{1,2}|season\s*\d+)",
+    r"(?i)(?:tv pack|season\s*\d+)",
+)
+_TV_FILENAME_PATTERNS = (
+    r"(?i)s\d{1,2}e\d{1,2}",
+    r"(?i)s\d{1,2}",
+    r"(?i)\b\d{1,2}x\d{2}\b",
+    r"(?i)(?:season|series)\s*\d+",
+    r"(?i)e\d{2,3}\s*\-",
+    r"(?i)\d{4}\.\d{1,2}\.\d{1,2}",
+)
+_SUBSPLEASE_EPISODE_PATTERN = r"(?:\s-\s)?(\d{1,3})\s*\((?:\d+p|480p|480i|576i|576p|720p|1080i|1080p|2160p)\)"
+
+
+def is_music_release_name(path: str) -> bool:
+    """Return whether a name ends in an audio file extension."""
+    return Path(path).suffix.lower() in AUDIO_EXTENSIONS
+
+
+def is_xxx_video_name(name: str) -> bool:
+    """The name-only part of ``is_xxx_video_release``: a video file name with an XXX platform marker."""
+    candidate = Path(name)
+    return candidate.suffix.lower() in _VIDEO_EXTENSIONS and bool(_XXX_RELEASE_MARKER_RE.search(candidate.name))
+
+
+def tv_or_movie_from_name(path: str, uuid: str) -> str:
+    """Return "TV" or "MOVIE" from a release's path and name alone, without touching the filesystem."""
+    for pattern in _TV_PATH_PATTERNS:
+        if re.search(pattern, path):
+            logger.debug(f"[cyan]Matched TV pattern in path: {pattern}[/cyan]")
+            return "TV"
+
+    for pattern in _TV_FILENAME_PATTERNS:
+        if re.search(pattern, uuid) or re.search(pattern, Path(path).name):
+            logger.debug(f"[cyan]Matched TV pattern in filename: {pattern}[/cyan]")
+            return "TV"
+
+    if ("subsplease" in path.lower() or "subsplease" in uuid.lower()) and (
+        re.search(_SUBSPLEASE_EPISODE_PATTERN, path.lower()) or re.search(_SUBSPLEASE_EPISODE_PATTERN, uuid.lower())
+    ):
+        logger.debug(f"[cyan]Matched Anime pattern for SubsPlease: {_SUBSPLEASE_EPISODE_PATTERN}[/cyan]")
+        return "TV"
+
+    return "MOVIE"
+
+
 def is_xxx_video_release(path: str | Path) -> bool:
     """Return whether a video release name carries a specific XXX platform marker."""
     candidate = Path(path)
     if candidate.is_file():
-        return candidate.suffix.lower() in _VIDEO_EXTENSIONS and bool(_XXX_RELEASE_MARKER_RE.search(candidate.name))
+        return is_xxx_video_name(candidate.name)
 
     if not candidate.is_dir() or not _XXX_RELEASE_MARKER_RE.search(candidate.name):
         return False
@@ -1080,6 +1129,21 @@ def _should_fetch_bluray_info(meta: Meta, get_bluray_info: bool, add_bluray_link
     )
 
 
+def _log_arr_ids(source: str, ids: Mapping[str, Any]) -> None:
+    """Show which IDs Sonarr or Radarr supplied, since they can replace the tracker data search."""
+    parts: list[str] = []
+    if ids.get("tmdb_id"):
+        parts.append(f"TMDB {ids['tmdb_id']}")
+    if ids.get("imdb_id"):
+        parts.append(f"IMDb tt{int(ids['imdb_id']):07d}")
+    if ids.get("tvdb_id"):
+        parts.append(f"TVDB {ids['tvdb_id']}")
+    if ids.get("tvmaze_id"):
+        parts.append(f"TVmaze {ids['tvmaze_id']}")
+    if parts:
+        logger.info(f"[green]{source} IDs: {' / '.join(parts)}[/green]")
+
+
 def _should_lookup_torrent_properties(meta: Meta, ids: dict[str, Any] | None) -> bool:
     """Avoid repeating a client lookup after a reusable torrent was resolved."""
     return bool(meta.infohash is not None and not meta.base_torrent_created and not meta.we_checked_them_all and not meta.reuse_torrent_path and not ids)
@@ -1184,6 +1248,7 @@ async def search_metadata(
         if meta.category == "TV" and use_sonarr and meta.tvdb_id == 0:
             ids = await prep_instance.sonarr_manager.get_sonarr_data(filename=meta.path, title=meta.filename)
             if ids:
+                _log_arr_ids("Sonarr", ids)
                 logger.debug(f"TVDB ID: {ids['tvdb_id']}")
                 logger.debug(f"IMDB ID: {ids['imdb_id']}")
                 logger.debug(f"TVMAZE ID: {ids['tvmaze_id']}")
@@ -1209,6 +1274,7 @@ async def search_metadata(
         if meta.category == "MOVIE" and use_radarr and meta.tmdb_id == 0:
             ids = await prep_instance.radarr_manager.get_radarr_data(filename=meta.uuid)
             if ids:
+                _log_arr_ids("Radarr", ids)
                 logger.debug(f"IMDB ID: {ids['imdb_id']}")
                 logger.debug(f"TMDB ID: {ids['tmdb_id']}")
                 logger.debug(f"Genres: {ids['genres']}")
@@ -1238,10 +1304,14 @@ async def search_metadata(
             await prep_instance.tracker_data_manager.get_tracker_data(
                 videopath, meta, search_term, search_file_folder, meta.category, skip_tracker_descriptions=skip_tracker_descriptions
             )
+        elif not meta.edit:
+            source = "Sonarr" if meta.category == "TV" else "Radarr"
+            logger.info(f"[yellow]IDs found via {source}; skipping the tracker data search. Pass a tracker torrent ID to use tracker data.[/yellow]")
 
         if meta.category == "TV" and use_sonarr and meta.tvdb_id != 0 and ids is None and not meta.matched_tracker:
             ids = await prep_instance.sonarr_manager.get_sonarr_data(tvdb_id=meta.tvdb_id)
             if ids:
+                _log_arr_ids("Sonarr", ids)
                 logger.debug(f"TVDB ID: {ids['tvdb_id']}")
                 logger.debug(f"IMDB ID: {ids['imdb_id']}")
                 logger.debug(f"TVMAZE ID: {ids['tvmaze_id']}")
@@ -1265,6 +1335,7 @@ async def search_metadata(
         if meta.category == "MOVIE" and use_radarr and meta.tmdb_id != 0 and ids is None and not meta.matched_tracker:
             ids = await prep_instance.radarr_manager.get_radarr_data(tmdb_id=meta.tmdb_id)
             if ids:
+                _log_arr_ids("Radarr", ids)
                 logger.debug(f"IMDB ID: {ids['imdb_id']}")
                 logger.debug(f"TMDB ID: {ids['tmdb_id']}")
                 logger.debug(f"Genres: {ids['genres']}")

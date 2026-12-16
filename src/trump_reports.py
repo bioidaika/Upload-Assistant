@@ -464,15 +464,35 @@ async def _send(meta: Meta, config: dict[str, Any], tracker: str, tracker_instan
     except ValueError as e:
         logger.info(f"[red]{tracker}: the trump report could not be built ({e}).[/red]")
         return False
+    return await post_trump_report(meta, config, tracker, tracker_instance, url, payload)
+
+
+async def post_trump_report(
+    meta: Meta,
+    config: dict[str, Any],
+    tracker: str,
+    tracker_instance: Any,
+    url: str,
+    payload: Mapping[str, Any],
+    *,
+    action_label: str = "trump report",
+) -> bool:
+    """POST a trump report (or self-report) payload with bounded retry and telemetry."""
     if meta.debug:
-        logger.info("[bold yellow]Debug mode enabled, skipping actual trump report creation.[/bold yellow]")
+        logger.info(f"[bold yellow]Debug mode enabled, skipping actual {action_label} creation.[/bold yellow]")
         logger.info(f"[cyan]POST URL: {url}[/cyan]")
         logger.info(f"[cyan]Payload: {payload}[/cyan]")
         return True
 
     from src.api_key_expiry import observe_tracker_response
 
-    headers = {"Authorization": f"Bearer {tracker_instance.api_key}", "Content-Type": "application/json", "Accept": "application/json"}
+    api_key = str(getattr(tracker_instance, "api_key", "") or "").strip()
+    if not api_key and isinstance(config, Mapping):
+        tracker_cfg = config.get("TRACKERS", {}).get(tracker, {})
+        if isinstance(tracker_cfg, Mapping):
+            api_key = str(tracker_cfg.get("api_key", "") or "").strip()
+
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "Accept": "application/json"}
     max_retries = _resolve_max_retries(config, tracker, tracker_instance)
     attempt = 0
 
@@ -481,35 +501,35 @@ async def _send(meta: Meta, config: dict[str, Any], tracker: str, tracker_instan
         req_timeout = min(30.0, 15.0 + (attempt - 1) * 5.0)
         try:
             async with httpx.AsyncClient(timeout=req_timeout) as client:
-                response = await client.post(url=url, headers=headers, json=payload)
+                response = await client.post(url=url, headers=headers, json=dict(payload))
         except httpx.TimeoutException:
             if max_retries < 0 or attempt < max_retries:
                 delay = 5.0
                 max_label = "infinite" if max_retries < 0 else str(max_retries)
                 logger.warning(
-                    f"{tracker}: [yellow]Trump report request timed out after {req_timeout:.0f}s. "
+                    f"{tracker}: [yellow]{action_label.capitalize()} request timed out after {req_timeout:.0f}s. "
                     f"Retrying in {delay:.1f}s... (attempt {attempt}/{max_label})[/yellow]"
                 )
                 await asyncio.sleep(delay)
                 continue
-            logger.info(f"[bold red]{tracker}: the trump report request timed out after {req_timeout:.0f}s.[/bold red]")
+            logger.info(f"[bold red]{tracker}: the {action_label} request timed out after {req_timeout:.0f}s.[/bold red]")
             return False
         except httpx.RequestError as e:
             if max_retries < 0 or attempt < max_retries:
                 delay = 5.0
                 max_label = "infinite" if max_retries < 0 else str(max_retries)
                 logger.warning(
-                    f"{tracker}: [yellow]Network connection error ({e}) during trump report. "
+                    f"{tracker}: [yellow]Network connection error ({e}) during {action_label}. "
                     f"Retrying in {delay:.1f}s... (attempt {attempt}/{max_label})[/yellow]"
                 )
                 await asyncio.sleep(delay)
                 continue
-            logger.info(f"[bold red]{tracker}: the trump report request failed: {e}[/bold red]")
+            logger.info(f"[bold red]{tracker}: the {action_label} request failed: {e}[/bold red]")
             return False
 
         observe_tracker_response(config, meta, tracker, response)
         if response.status_code in (200, 201):
-            logger.info(f"[bold green]Successfully created trump report on {tracker}[/bold green]")
+            logger.info(f"[bold green]Successfully created {action_label} on {tracker}[/bold green]")
             return True
 
         if response.status_code == 429:
@@ -522,7 +542,7 @@ async def _send(meta: Meta, config: dict[str, Any], tracker: str, tracker_instan
             if max_retries < 0 or attempt < max_retries:
                 max_label = "infinite" if max_retries < 0 else str(max_retries)
                 logger.warning(
-                    f"{tracker}: [yellow]Rate limit (429) hit during trump report. "
+                    f"{tracker}: [yellow]Rate limit (429) hit during {action_label}. "
                     f"Retrying in {delay:.1f}s... (attempt {attempt}/{max_label})[/yellow]"
                 )
                 await asyncio.sleep(delay)
@@ -533,13 +553,13 @@ async def _send(meta: Meta, config: dict[str, Any], tracker: str, tracker_instan
                 delay = min(5.0 * min(attempt, 6), 30.0)
                 max_label = "infinite" if max_retries < 0 else str(max_retries)
                 logger.warning(
-                    f"{tracker}: [yellow]HTTP {response.status_code} during trump report. "
+                    f"{tracker}: [yellow]HTTP {response.status_code} during {action_label}. "
                     f"Retrying in {delay:.1f}s... (attempt {attempt}/{max_label})[/yellow]"
                 )
                 await asyncio.sleep(delay)
                 continue
 
-        logger.info(f"[bold red]{tracker}: failed to create the trump report. HTTP Status: {response.status_code}[/bold red]")
+        logger.info(f"[bold red]{tracker}: failed to create the {action_label}. HTTP Status: {response.status_code}[/bold red]")
         try:
             body: Any = response.json()
         except ValueError:

@@ -82,7 +82,8 @@ class SeasonEpisodeManager:
                     guess_year = ""
                 try:
                     guess_data = _guessit_data(video)
-                    season_guess = str(guess_data.get("season") or "")
+                    season_value = guess_data.get("season")
+                    season_guess = str(season_value) if season_value is not None else ""
                     if season_guess == guess_year:
                         if f"s{season_guess}" in video.lower():
                             season_int = int(season_guess)
@@ -91,7 +92,7 @@ class SeasonEpisodeManager:
                             season_int = 1
                             season = "S01"
                     else:
-                        season_int = int(guess_data.get("season") or 1)
+                        season_int = int(season_guess or 1)
                         season = "S" + str(season_int).zfill(2)
                 except Exception:
                     logger.info("[bold yellow]There was an error guessing the season number. Guessing S01. Use [bold green]--season #[/bold green] to correct if needed")
@@ -325,6 +326,7 @@ class SeasonEpisodeManager:
 
     async def check_season_pack_completeness(self, meta: Meta) -> None:
         meta.season_pack_incomplete = False
+        meta.season_pack_missing_episodes = []
         completeness = cast(Mapping[str, Any], await self.check_season_pack_detail(meta))
         for season in completeness.get("tvdb_unverified_seasons", []):
             logger.warning(
@@ -354,11 +356,13 @@ class SeasonEpisodeManager:
             files_shown = min(batch_size, len(filelist))
             page_start = 0
             if unattended:
-                if meta.unattended_auto and missing_list:
-                    meta.season_pack_incomplete = True
-                    logger.info("[yellow]Unattended auto mode (-uaa): INCOMPLETE marker was automatically added for missing episodes.[/yellow]")
-                elif missing_list:
-                    logger.info("[yellow]Unattended mode: continuing without confirmation; no INCOMPLETE marker was added.")
+                if missing_list:
+                    meta.season_pack_missing_episodes = missing_list
+                    if meta.unattended_auto:
+                        meta.season_pack_incomplete = True
+                        logger.info("[yellow]Unattended auto mode (-uaa): INCOMPLETE marker was automatically added for missing episodes.[/yellow]")
+                    else:
+                        logger.info("[yellow]Unattended mode: continuing without confirmation; no INCOMPLETE marker was added.")
                 else:
                     logger.info("[yellow]Unattended mode: continuing despite unexpected episode numbers (no confirmation).")
             else:
@@ -414,6 +418,7 @@ class SeasonEpisodeManager:
                 response = (response or "").strip().lower()
                 if response in ("y", "yes"):
                     meta.season_pack_incomplete = bool(missing_list)
+                    meta.season_pack_missing_episodes = missing_list
                 elif not missing_list or response not in ("n", "no"):
                     logger.info("[red]Aborting torrent creation")
                     sys.exit(1)
