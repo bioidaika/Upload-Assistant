@@ -313,6 +313,9 @@ config: dict[str, Any] = {
         # Apply PAR scaling to DVD screenshots and DVD menu captures by default.
         # Set to False to keep their coded dimensions instead.
         "scale_dvd_screenshots_for_par": True,
+        # Maximum seconds per DVD screenshot attempt or single-pass VOB batch.
+        # Increase for slow storage or long titles that require sequential decoding.
+        "dvd_screenshot_timeout": 1800,
         # Maximum number of FFmpeg processes that can run at once.
         # The effective limit is the lower of this value and the number of screenshots.
         "process_limit": "4",
@@ -890,10 +893,14 @@ config: dict[str, Any] = {
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
             "use_for_search": False,
+            # You can find your api key at https://beyond-hd.me/settings/security/apikey
             "api_key": "",
+            # You can find your rss key at https://beyond-hd.me/settings/security/rsskey
             "bhd_rss_key": "",
+            # You can find your announce url at https://beyond-hd.me/upload
             "announce_url": "",
             # Send uploads to BeyondHD drafts
+            # Recruit class members can only send their api uploads to drafts
             "draft_default": False,
             "anon": True,
             # The configurations below override the DEFAULT configuration
@@ -3760,6 +3767,7 @@ config: dict[str, Any] = {
             "inject_delay": 0,
         },
         "VIETMEDIAF": {
+            "cli_alias": "VMF",
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
             "link_dir_name": "",
             # "use_for_search": False, set to True if using this tracker for automatic ID searching or description parsing
