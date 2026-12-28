@@ -3776,6 +3776,8 @@ config: dict[str, Any] = {
             "anon": False,
             # Send uploads to VietMediaF modq for staff approval
             "modq": False,
+            # Send uploads to VietMediaF drafts (private until published)
+            "draft": False,
             # The configurations below override the DEFAULT configuration
             "add_logo": True,
             "logo_size": "",

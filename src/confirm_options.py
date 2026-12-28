@@ -21,7 +21,7 @@ from src.meta import Meta
 
 VIDEO_CATEGORIES = frozenset({"MOVIE", "TV", "XXX"})
 # Trackers that read a flag offered only when one of them is selected.
-DRAFT_TRACKERS = frozenset({"BEYONDHD", "LST"})
+DRAFT_TRACKERS = frozenset({"BEYONDHD", "LST", "VIETMEDIAF"})
 EXTRAS_TRACKERS = frozenset({"BJSHARE", "CATHODERAYTUBE", "GREATPOSTERWALL"})
 SFX_SUBTITLE_TRACKERS = frozenset({"GREATPOSTERWALL"})
 
@@ -94,7 +94,7 @@ def available(meta: Meta, config: Mapping[str, Any]) -> list[dict[str, Any]]:
     modq_hint = f"Already on for {', '.join(modq_configured)} in your config" if modq_configured else "On trackers that support it"
     options.append(_toggle("modq", "Moderation queue", "upload", bool(meta.modq), hint=modq_hint))
     if trackers & DRAFT_TRACKERS:
-        options.append(_toggle("draft", "Send as draft", "upload", bool(meta.draft), hint="BeyondHD and LST"))
+        options.append(_toggle("draft", "Send as draft", "upload", bool(meta.draft), hint="BeyondHD, LST, and VietMediaF"))
     options.append(_toggle("no_seed", "Don't add to the torrent client", "upload", bool(meta.no_seed)))
 
     hosts = _configured_image_hosts(config)

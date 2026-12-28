@@ -314,7 +314,10 @@ class VietMediaF(UNIT3D):
         return {"tmdb": str(self._resolve_tmdb_id(meta))}
 
     async def get_additional_data(self, meta: Meta) -> dict[str, str]:
-        return {"mod_queue_opt_in": await self.get_flag(meta, "modq")}
+        return {
+            "mod_queue_opt_in": await self.get_flag(meta, "modq"),
+            "draft_queue_opt_in": await self.get_flag(meta, "draft"),
+        }
 
     def _wants_torrent_details(self, meta: Meta) -> bool:
         if meta.category in ("MOVIE", "TV"):
