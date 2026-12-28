@@ -14,8 +14,8 @@ from src.meta import Meta
 from src.trackers.UNIT3D.vietmediaf import VietMediaF
 
 
-def tracker(*, modq: bool = False) -> VietMediaF:
-    return VietMediaF({"DEFAULT": {}, "TRACKERS": {"VIETMEDIAF": {"api_key": "test-key", "modq": modq}}})
+def tracker(*, modq: bool = False, draft: bool = False) -> VietMediaF:
+    return VietMediaF({"DEFAULT": {}, "TRACKERS": {"VIETMEDIAF": {"api_key": "test-key", "modq": modq, "draft": draft}}})
 
 
 def vietmediaf_name(name: str, **meta_values: object) -> str:
@@ -360,9 +360,11 @@ def test_vietmediaf_uses_unit3d_other_resolution_fallback():
 
 
 def test_vietmediaf_mod_queue_payload_honors_config_and_meta_override():
-    assert asyncio.run(tracker(modq=True).get_additional_data(Meta())) == {"mod_queue_opt_in": "1"}
-    assert asyncio.run(tracker(modq=False).get_additional_data(Meta(modq=True))) == {"mod_queue_opt_in": "1"}
-    assert asyncio.run(tracker(modq=False).get_additional_data(Meta())) == {"mod_queue_opt_in": "0"}
+    assert asyncio.run(tracker(modq=True).get_additional_data(Meta())) == {"mod_queue_opt_in": "1", "draft_queue_opt_in": "0"}
+    assert asyncio.run(tracker(modq=False).get_additional_data(Meta(modq=True))) == {"mod_queue_opt_in": "1", "draft_queue_opt_in": "0"}
+    assert asyncio.run(tracker(draft=True).get_additional_data(Meta())) == {"mod_queue_opt_in": "0", "draft_queue_opt_in": "1"}
+    assert asyncio.run(tracker(draft=False).get_additional_data(Meta(draft=True))) == {"mod_queue_opt_in": "0", "draft_queue_opt_in": "1"}
+    assert asyncio.run(tracker(modq=False, draft=False).get_additional_data(Meta())) == {"mod_queue_opt_in": "0", "draft_queue_opt_in": "0"}
 
 
 def test_vietmediaf_slot_rules_separate_original_vie_and_dub_slots():
@@ -701,14 +703,56 @@ def test_vietmediaf_slot_rules_vie_upload_does_not_trump_original_audio_slot():
     assert "ViE" in decision.slot
 
 
-def test_vietmediaf_incomplete_pack_naming():
-    from src.trackers.naming import add_incomplete_pack_marker, INCOMPLETE_PACK_TRACKERS
+@pytest.mark.asyncio
+async def test_vietmediaf_incomplete_pack_naming():
+    from src.trackers.naming import INCOMPLETE_PACK_TRACKERS
 
     assert "VIETMEDIAF" in INCOMPLETE_PACK_TRACKERS
-    meta = Meta(category="TV", tv_pack=True, season="1", season_pack_incomplete=True)
-    orig_name = "Loki.S01.1080p.DSNP.WEB-DL.DDP5.1.Atmos.H.264-FLUX"
-    new_name = add_incomplete_pack_marker(orig_name, meta, "VIETMEDIAF")
-    assert "S01.INCOMPLETE" in new_name or "S01 INCOMPLETE" in new_name
+    vmf = tracker()
+
+    # Original audio (no ViE tag) — matches Silo S03 incomplete pack case
+    meta_orig = Meta(
+        category="TV",
+        tv_pack=True,
+        season="S03",
+        season_pack_incomplete=True,
+        name="Silo 2023 S03 2160p ATVP WEB-DL DD+ 5.1 Atmos H.265-HDSWEB",
+        resolution="2160p",
+        source="Web",
+        tag="-HDSWEB",
+    )
+    orig_result = await vmf.get_name(meta_orig)
+    assert orig_result["name"] == "Silo 2023 S03 INCOMPLETE 2160p ATVP WEB-DL DD+ 5.1 Atmos H.265-HDSWEB"
+    assert meta_orig.name == "Silo 2023 S03 2160p ATVP WEB-DL DD+ 5.1 Atmos H.265-HDSWEB"
+
+    # With ViE audio tag
+    meta_vie = Meta(
+        category="TV",
+        tv_pack=True,
+        season="S01",
+        season_pack_incomplete=True,
+        name="Loki.S01.1080p.DSNP.WEB-DL.DDP5.1.Atmos.H.264-FLUX",
+        resolution="1080p",
+        source="Web",
+        tag="-FLUX",
+        audio_languages=["Vietnamese"],
+    )
+    vie_result = await vmf.get_name(meta_vie)
+    assert vie_result["name"] == "Loki.S01.INCOMPLETE.ViE.1080p.DSNP.WEB-DL.DDP5.1.Atmos.H.264-FLUX"
+
+    # Confirmed complete pack must NOT receive INCOMPLETE
+    meta_complete = Meta(
+        category="TV",
+        tv_pack=True,
+        season="S03",
+        season_pack_incomplete=False,
+        name="Silo 2023 S03 2160p ATVP WEB-DL DD+ 5.1 Atmos H.265-HDSWEB",
+        resolution="2160p",
+        source="Web",
+        tag="-HDSWEB",
+    )
+    complete_result = await vmf.get_name(meta_complete)
+    assert complete_result["name"] == "Silo 2023 S03 2160p ATVP WEB-DL DD+ 5.1 Atmos H.265-HDSWEB"
 
 
 @pytest.mark.asyncio

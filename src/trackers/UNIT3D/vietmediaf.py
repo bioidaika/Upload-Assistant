@@ -29,6 +29,7 @@ from src.slot_rules.profile import (
     normalize_resolution,
     resolution_from_name,
 )
+from src.trackers.naming import add_incomplete_pack_marker
 from src.trackers.UNIT3D import UNIT3D
 from src.trump_reports import TrumpPlan, TrumpSupport
 
@@ -292,12 +293,12 @@ class VietMediaF(UNIT3D):
         metadata_tag = self._metadata_audio_tag(meta)
         existing_tag = self._existing_audio_tag(name)
 
-        if metadata_tag is None and existing_tag is None:
-            return {"name": name}
+        if metadata_tag is not None or existing_tag is not None:
+            tag_kind = "dub" if "dub" in (metadata_tag, existing_tag) else "vie"
+            cleaned_name = self._remove_existing_audio_tags(name)
+            name = self._insert_audio_tag(cleaned_name, tag_kind, meta)
 
-        tag_kind = "dub" if "dub" in (metadata_tag, existing_tag) else "vie"
-        cleaned_name = self._remove_existing_audio_tags(name)
-        return {"name": self._insert_audio_tag(cleaned_name, tag_kind, meta)}
+        return {"name": add_incomplete_pack_marker(name, meta, self.tracker)}
 
     @staticmethod
     def _resolve_tmdb_id(meta: Meta) -> int:
