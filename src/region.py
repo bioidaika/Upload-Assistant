@@ -2787,6 +2787,7 @@ async def get_service(
         "FP": "FP",
         "FPT Play": "FPT",
         "FPT": "FPT",
+        "TV360": "TV360",
         "France.tv": "FTV",
         "FREE": "FREE",
         "Freeform": "FREE",
